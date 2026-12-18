@@ -1,0 +1,60 @@
+wechatpush: avoid restarting cron from scheduled sends
+======================================================
+
+上游 PR: https://github.com/tty228/luci-app-wechatpush/pull/419
+作者:    Aethersailor
+分支:    Aethersailor:fix/wechatpush-cron-scheduled-send
+提交:    29421635ec500ff6a212e7ccb612408db984d649
+基线:    tty228:master @ e7d4d49b14f3755039cc236130afa7cfc65b1e09
+
+问题
+----
+新版 procd 会在服务退出时清理同一 cgroup 中的剩余进程
+（openwrt/procd@2de3d0e2fdcf，ImmortalWrt 56d9cd66a8ec）。
+wechatpush 的 send 在读取配置时调用 cron()，而 cron() 会先
+`/etc/init.d/cron stop` 再 `start`。定时推送脚本本身属于 cron 服务的
+cgroup，stop 时会被一起杀掉，执行不到后面的 start —— 表现为推送中断、
+且 cron 服务停止、其他系统计划任务也不再执行（crontab 条目仍在）。
+
+修改
+----
+把 cron() 从 read_config() 移到 main() 的服务启动流程，定时/测试发送
+仍各自读取配置并进入发送入口，固定时刻与间隔推送仍由启动流程注册。
+
+本仓库为何需要它
+----------------
+本固件是 ImmortalWrt 内核 + 新版 procd，正好命中该缺陷；
+wechatpush 的定时推送是主要使用方式，不修会导致 cron 被误杀。
+
+合并后自动跳过
+--------------
+diy-part1.sh 会先查 PR 状态：
+  · 已合并（merged=true）或源码里已无 `cron` 在 read_config 中
+    → 跳过打补丁
+  · 未合并 → 应用本补丁
+所以上游合并后本文件可以留着不管，不会重复应用。
+
+--- 补丁正文 ---
+
+diff --git a/root/usr/share/wechatpush/wechatpush b/root/usr/share/wechatpush/wechatpush
+index 792ac8fb..5f42c8fb 100755
+--- a/root/usr/share/wechatpush/wechatpush
++++ b/root/usr/share/wechatpush/wechatpush
+@@ -122,7 +122,6 @@ read_config() {
+ 	wait_and_cat
+ 	disturb_text=$_api
+ 	deltemp
+-	cron
+ }
+ 
+ get_signal_dbm() {
+@@ -358,6 +357,9 @@ main() {
+ 		silent_run read_config
+ 	fi
+ 
++	# 启动服务时注册计划任务，避免定时推送重启 cron
++	silent_run cron
++
+ 	# 载入在线设备
+ 	init
+ 	[ $? -eq 1 ] && log_change "[ERROR] $(translate "Failed to read settings, please check configuration.")" && exit

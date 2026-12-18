@@ -52,6 +52,8 @@ chmod +x files/etc/uci-defaults/99-timezone-cn
 echo "✅ uci-defaults 时区脚本已写入"
 
 # 3. 亚洲时区数据库（LuCI 显示与时区切换需要）
+#    ca-certificates：feeds 的 ddns-scripts-dnspod-com 依赖它（不是 ca-bundle），
+#    configs 里只开了 ca-bundle，缺了会让 ddns 包被 defconfig 剔除。
 if [ -f .config ]; then
   sed -i '/^CONFIG_PACKAGE_zoneinfo-asia=/d; /^# CONFIG_PACKAGE_zoneinfo-asia is not set/d' .config
   echo "CONFIG_PACKAGE_zoneinfo-asia=y    # 亚洲时区数据库（中国时区需要）" >> .config
@@ -62,6 +64,12 @@ if [ -f .config ]; then
   sed -i '/^CONFIG_PACKAGE_libffi=/d; /^# CONFIG_PACKAGE_libffi is not set/d' .config
   echo "CONFIG_PACKAGE_libffi=y           # python3 _ctypes 需要 ffi.h / libffi.pc" >> .config
   echo "✅ libffi 已加入 .config"
+
+  if ! grep -q '^CONFIG_PACKAGE_ca-certificates=y' .config; then
+    sed -i '/^CONFIG_PACKAGE_ca-certificates=/d; /^# CONFIG_PACKAGE_ca-certificates is not set/d' .config
+    echo "CONFIG_PACKAGE_ca-certificates=y  # ddns-scripts-dnspod-com 依赖（非 ca-bundle）" >> .config
+    echo "✅ ca-certificates 已加入 .config"
+  fi
 fi
 
 # ---------------------------------------------------------
@@ -222,5 +230,50 @@ fi
 # || true：本文件是 set -euo pipefail，子脚本返回非 0 会让整轮构建中断，
 # 而加密只是可选增强。
 [ -f scripts/diy-part2-crypto.sh ] && . ./scripts/diy-part2-crypto.sh || true
+
+# ---------------------------------------------------------
+# 6. wechatpush PR#419 最终校验（diy-part1.sh 已负责应用补丁）
+#    定时推送时 read_config() 调 cron() 会 stop/start cron，
+#    而定时脚本自身在 cron 的 cgroup 里，会被一起杀掉。
+#    上游合并后补丁自动跳过，这里的校验同样成立。
+# ---------------------------------------------------------
+WP_SCRIPT=""
+for f in feeds/*/applications/luci-app-wechatpush/root/usr/share/wechatpush/wechatpush; do
+  [ -f "$f" ] && WP_SCRIPT="$f" && break
+done
+if [ -n "$WP_SCRIPT" ]; then
+  if sed -n '/^read_config()/,/^}/p' "$WP_SCRIPT" | grep -qE '^[[:space:]]*cron[[:space:]]*$'; then
+    echo "::error::wechatpush 的 read_config() 仍在调用 cron，定时推送会误杀 cron 服务"
+    echo "::error::PR#419 补丁未生效，检查 diy-part1.sh 的 ADD_WECHATPUSH 段"
+    exit 1
+  fi
+  echo "✅ wechatpush PR#419 已生效（cron 不再从定时推送中重启）"
+elif [ -f .config ] && grep -qx 'CONFIG_PACKAGE_luci-app-wechatpush=y' .config; then
+  echo "::error::config 启用了 luci-app-wechatpush，但 feeds 里找不到包目录"
+  exit 1
+else
+  echo "ℹ️ feed 里没有 luci-app-wechatpush（未启用该包时属正常）"
+fi
+
+# ---------------------------------------------------------
+# 7. vlmcsd：去掉 feed 版 init 的 procd_add_jail
+#    procd_add_jail 需要内核 NAMESPACES / SECCOMP；部分源码或精简配置下
+#    这两个符号可能没开，带 jail 会让 vlmcsd 静默不启动。去掉 jail 后
+#    仍以 vlmcsd 用户运行，功能不受影响。
+# ---------------------------------------------------------
+VLMCSD_STRIPPED=0
+for init in feeds/*/net/vlmcsd/files/vlmcsd.init; do
+  [ -f "$init" ] || continue
+  if grep -vE '^[[:space:]]*#' "$init" | grep -q 'procd_add_jail'; then
+    sed -i -E '/procd_add_jail(_mount)?[[:space:]]/d' "$init"
+    if grep -vE '^[[:space:]]*#' "$init" | grep -q 'procd_add_jail'; then
+      echo "::error::$init 的 procd_add_jail 没能删干净，vlmcsd 会起不来"
+      exit 1
+    fi
+    VLMCSD_STRIPPED=1
+    echo "✅ 已移除 $init 的 procd_add_jail"
+  fi
+done
+[ "$VLMCSD_STRIPPED" = "1" ] || echo "ℹ️ feed 版 vlmcsd init 无 procd_add_jail（或未找到 vlmcsd），跳过"
 
 echo "🎉 diy-part2.sh 执行完毕 (author=$FW_AUTHOR)"

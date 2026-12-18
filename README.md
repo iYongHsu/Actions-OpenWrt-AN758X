@@ -1,6 +1,6 @@
 # PonWrt CI — Airoha AN758x PON 云编译
 
-自用仓库。基于 [P3TERX/Actions-OpenWrt](https://github.com/P3TERX/Actions-OpenWrt) 模板重构，用 GitHub Actions 编译 Airoha **AN7581 / AN7583** PON 光猫固件。源码可选 `pbs05/ponwrt` 或 `qwe-qaq/ponwrt`（分支 `master`），带机型选择、滚动构建缓存、FTTR 下行控制面、固件发布。
+自用仓库。基于 [P3TERX/Actions-OpenWrt](https://github.com/P3TERX/Actions-OpenWrt) 模板重构，用 GitHub Actions 编译 Airoha **AN7581 / AN7583** PON 光猫固件。源码可选 `qwe-qaq/ponwrt`（含兼容别名 `fork`）、`Enceka/ponwrt` 或 `pbs05/ponwrt`（分支可填 `auto` 自动匹配），带机型选择、滚动构建缓存、FTTR 下行控制面、固件发布。
 
 ## 目录
 
@@ -38,7 +38,7 @@
 2. **Build PonWrt**：选 `soc` / `profile` → `scope=firmware` 出固件。
 3. 编完从 Releases 或 workflow run 的 Artifacts 取固件；仍超时就精简 `configs/<机型>.config` 里的包。
 
-**默认值的坑**：主流程 `build-ponwrt.yml` 手动触发时 `source` 默认 `fork`、`profile` 默认 `fiberhome_an4475-g2`；`warm-cache.yml` 的 `source` 默认却是 `pbs05/ponwrt`。缓存 key 前缀含源站，两边不一致就白预热——预热时把 `source` 改成和正式构建一样。同理 `prebuilt_host` 两种模式各有一条缓存线，预热与主流程必须同模式。
+**默认值的坑**：主流程 `build-ponwrt.yml` 手动触发时 `source` 默认 `fork`、`profile` 默认 `fiberhome_an4475-g2`；`warm-cache.yml` 的 `source` 默认却是 `pbs05/ponwrt`。缓存 key 前缀含源站，两边不一致就白预热——预热时把 `source` 改成和正式构建一样。同理 `prebuilt_host` 两种模式各有一条缓存线，预热与主流程必须同模式。`branch` 默认 `auto`：`fork` → `master`（兼容旧行为），`qwe-qaq/ponwrt` → `main`，`Enceka/ponwrt` → `wifi/offload-fixes`，`pbs05/ponwrt` → `master`；填具体分支名则原样使用。
 
 不预热也能直接跑 `firmware`：缓存是滚动式的，首次跑完会自动存下工具链。
 
@@ -61,8 +61,8 @@
 
 | 输入 | 默认值 | 说明 |
 |---|---|---|
-| `source` | `fork` | `fork`（qwe-qaq/ponwrt）/ `pbs05/ponwrt`；必须和预热一致 |
-| `branch` | `master` | 源码分支 |
+| `source` | `fork` | `fork`（= qwe-qaq/ponwrt）/ `qwe-qaq/ponwrt` / `Enceka/ponwrt` / `pbs05/ponwrt`；必须和预热一致 |
+| `branch` | `auto` | `auto` 按 source 自动匹配（qwe-qaq→main，Enceka→wifi/offload-fixes，pbs05→master）；也可手填具体分支 |
 | `soc` | `an7581` | 与机型冲突时以机型为准：`nokia_xg-040g-mf*` → an7583，其余 an7581 |
 | `profile` | `fiberhome_an4475-g2` | 12 个机型里选一个；choice 列表里**没有** `all` |
 | `scope` | `firmware` | `toolchain-only` 只建缓存，不出固件、不发 Release |
@@ -89,7 +89,7 @@
 | AN7581 | `fiberhome_hg5382a`、`fiberhome_an4475-g2`、`fiberhome_hg5585f-ct`、`fiberhome_hg5585f-cu`、`gemtek_xg2010g`、`nokia_xg-040g-md-ubi`、`nokia_xg-040g-tf-ubi`、`unionman_ung00a`、`znxt_zn504xg-d`、`znxt_zn515xg-d`、`h3c_hm2004-du` |
 | AN7583 | `nokia_xg-040g-mf-ubi` |
 
-**AN4475-G2**：板级 DTS / profile 只在 `qwe-qaq/ponwrt@master`，`source` 必须选 `fork`；factory UBI 卷为 2 MiB（`AN4-2MiB` 容器）。配置文件里还启用了 `luci-app-ledpanel`（PCA9555 的 15 颗灯）和下行 PON 的 FTTR 控制面。
+**AN4475-G2**：板级 DTS / profile 在 `qwe-qaq/ponwrt`（`source=fork` 或 `qwe-qaq/ponwrt`，默认分支 `main`，`master` 也有）与 `Enceka/ponwrt`（`wifi/offload-fixes`）；`pbs05/ponwrt` 尚无该机型，会在 `Validate configuration` 失败。factory UBI 卷为 2 MiB（`AN4-2MiB` 容器）。配置文件里还启用了 `luci-app-ledpanel`（PCA9555 的 15 颗灯）和下行 PON 的 FTTR 控制面。
 
 **HM2004-DU**：FTTR 主网关，配置里启用 `kmod-h3c-fmcs` + `h3c-fmcs-firmware`（`FTTR_TOP.sbit`）+ `openwrt-fttr` + `luci-app-fttr` + `luci-app-fttr-bootsel`。
 
@@ -99,11 +99,20 @@
 
 `diy-part1.sh` 负责把包放进 `package/custom` 并重建索引（`make prepare-tmpinfo`），**是否编进固件由 `configs/<profile>.config` 里的 `CONFIG_PACKAGE_xxx=y` 决定**。脚本头部明确要求改两处：关开关时同步把对应配置行删掉或改成 `# ... is not set`；只改脚本，`defconfig` 会静默剔除 `=y`；只改配置，会白 clone 一个仓库。
 
-默认 `true` 的开关：`ADD_AIROHA_NPU`、`ADD_LUCI_APP`、`ADD_PASSWALL`、`ADD_OPENCLASH`（⚠ 拖 Ruby/Rust，编译极慢）、`ADD_MOSDNS`、`ADD_LUCKY`、`ADD_TAILSCALE`、`ADD_OPENLIST`、`ADD_SMARTDNS`、`ADD_EASYTIER`、`ADD_POWEROFF`、`ADD_OWQ_WOL`、`ADD_WATCHDOG`、`ADD_TASKPLAN`、`ADD_OAF`、`ADD_XXEASYMESH`，以及 FTTR 系列。
+默认 `true` 的开关：`ADD_AIROHA_NPU`、`ADD_LUCI_APP`、`ADD_PASSWALL`、`ADD_PASSWALL2`、`ADD_WECHATPUSH`、`ADD_OPENCLASH`（⚠ 拖 Ruby/Rust，编译极慢）、`ADD_MOSDNS`、`ADD_LUCKY`、`ADD_TAILSCALE`、`ADD_OPENLIST`、`ADD_SMARTDNS`、`ADD_EASYTIER`、`ADD_POWEROFF`、`ADD_OWQ_WOL`、`ADD_WATCHDOG`、`ADD_TASKPLAN`、`ADD_OAF`、`ADD_XXEASYMESH`，以及 FTTR 系列。
 
 默认 `false`：`ADD_FLUENT` / `ADD_FLUENT_LITE` / `ADD_FLUENT_DASH`（Fluent 主题三选一，lite 与 fluent 互斥）。
 
-当前 12 份 config 里实际 `=y` 的通用第三方包只有：`luci-app-airoha-npu`、`luci-app-pon-status`、`luci-app-natmode`、`luci-app-igmpproxy`、`xxeasymesh`、`luci-app-xxeasymesh`；`luci-app-ledpanel` 仅 AN4475-G2，`luci-app-fttr-bootsel` 仅 HM2004-DU。PassWall / OpenClash / DNS / VPN 等可选插件在配置第 19 节默认注释，`Validate configuration` 对 `luci-app-passwall` / `xray-core` / `sing-box` 未启用只给 warning。
+当前 12 份 config 里实际 `=y` 的通用第三方包：`luci-app-airoha-npu`、`luci-app-pon-status`、`luci-app-natmode`、`luci-app-igmpproxy`、`xxeasymesh`、`luci-app-xxeasymesh`，以及第 19b 节新增的 passwall2（`luci-app-passwall2` + `xray-core` + SSR/SS-rust/simple-obfs/v2ray-plugin/haproxy 等内核）、`frpc`、`wechatpush`、`ddns`（含 dnspod.cn / dnspod.cn-v3 / dnspod.com 三套脚本）、`vlmcsd`；`luci-app-ledpanel` 仅 AN4475-G2，`luci-app-fttr-bootsel` 仅 HM2004-DU。PassWall（1 代）/ OpenClash / DNS / VPN 等可选插件仍在配置第 19 节默认注释；`Validate configuration` 对 passwall2 / xray 及新增预置插件未启用只给 warning。
+
+新增插件说明：
+
+- **passwall2**：界面来自 `Openwrt-Passwall/openwrt-passwall2`（只拷 `luci-app-passwall2` 子目录），内核 `xray-core` / `chinadns-ng` / `tcping` / `geoview` / `shadowsocks-rust` / `simple-obfs` / `v2ray-geodata` / `v2ray-plugin` / `haproxy` 用 feeds 版本；只有 feeds 没有的 `shadowsocksr-libev`（生成 ssr-local / ssr-redir 等）从 `xiaorouji/openwrt-passwall-packages` 单独拷入。默认只选 Xray 内核 + nftables 透明代理，不选 SingBox/All（完整版 `sing-box` 与 `sing-box-tiny` 冲突），不选 iptables 代理。
+- **frpc**：直接用 feeds 的 `frpc` + `luci-app-frpc`，config 中 `=y`。
+- **wechatpush**：直接用 feeds 的 `luci-app-wechatpush`；`diy-part1.sh` 会在 feed 脚本上应用 `patches/wechatpush-pr419-cron-scheduled-send.patch`（PR#419：定时推送时不再 stop/start cron，避免 cron 被杀），`diy-part2.sh` 再做最终校验。三个可选功能（流量/磁盘/主机信息）默认关闭。
+- **ddns**：feeds 的 `ddns-scripts` + `ddns-scripts-services` + `luci-app-ddns`，并启用三套 dnspod 脚本：`ddns-scripts-dnspod`（dnspod.cn v2）、`ddns-scripts-dnspod-v3`（腾讯云 v3）、`ddns-scripts-dnspod-com`（dnspod.com，feeds 已自带）。
+- **vlmcsd**：feeds 的 `vlmcsd` + `luci-app-vlmcsd`；`diy-part2.sh` 会去掉 feed 版 init 里的 `procd_add_jail`（部分内核配置未开 NAMESPACES/SECCOMP 时 ujail 会让 vlmcsd 静默不启动），保留 `vlmcsd` 用户运行与原有功能，默认不启动。
+- **airoha-npu**：已由 `ADD_AIROHA_NPU` 从 `https://github.com/Enceka/luci-app-airoha-npu`（分支 `feature/qdma-cma-pool`）拉取，所有 config 已 `=y`。
 
 几个实现细节：
 
@@ -177,7 +186,7 @@ NPU 固件由 ponwrt 自带 `linux-firmware` 提供，不在本仓库，工作�
 
 - `repository_dispatch` 触发时所有 choice 输入为空，走 `env` 回退值；`PRIVATE_REPO` 回退的是 `qwe-qaq/openwrt-fttr`，与手动默认值不同。
 - 单机型工作流的 `profile` choice 里没有 `all`；代码虽保留 `all` 分支，但本仓库没有 `configs/an7581.config` / `an7583.config`，直接走会因找不到配置失败。批量请用 `Build-PonWrt-all.yml`。
-- `AN4475-G2` 必须 `source=fork`；两份 FTTR 配置的平台 feature 必须二选一。
+- `AN4475-G2` 需要 `source=fork`、`qwe-qaq/ponwrt` 或 `Enceka/ponwrt`（`pbs05/ponwrt` 尚无该机型）；两份 FTTR 配置的平台 feature 必须二选一。
 - `USE_CCACHE` 默认 `false`，缓存路径里的 `.ccache` 多数时候是空目录；想开要在 workflow 里改 `env`，流程会自动补装 `tools/ccache` 并做兜底。
 - 单机型 Release 是滚动页且固件名带时间戳，同名新包会累积，需要手动清理或靠旧 tag 清理策略；批量流程有 `prune_release` 兜底。
 - XxEasyMesh 的 `xxeasymeshd` 是 7.4 MiB 预编译二进制，装不进小 flash 的机型就把 `ADD_XXEASYMESH` 和两份配置里的 `=y` 一起关掉。

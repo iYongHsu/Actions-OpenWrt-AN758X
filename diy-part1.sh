@@ -26,6 +26,10 @@ ADD_FLUENT=false        # luci-theme-fluent：Fluent 2 风格主题
 ADD_FLUENT_LITE=false  # luci-theme-fluent-lite：轻量版（与 fluent 互斥，二选一）
 ADD_FLUENT_DASH=false  # luci-mod-fluentdashboard：可选状态概览卡片
 ADD_PASSWALL=true      # luci-app-passwall（只用 feeds 的依赖包）
+ADD_PASSWALL2=true     # luci-app-passwall2（界面自建；SSR 内核自建，其余内核用 feeds）
+ADD_WECHATPUSH=true    # luci-app-wechatpush（feeds 自带；打 PR#419 cron 补丁）
+# 以下三个只用 feeds，不 clone；configs 里已显式 =y，缺包时 Validate configuration 会报错：
+#   frpc + luci-app-frpc、ddns-scripts + dnspod 三套脚本、vlmcsd + luci-app-vlmcsd
 ADD_OPENCLASH=true     # luci-app-openclash ⚠ 依赖 Ruby/Rust，编译极慢
 ADD_MOSDNS=true        # luci-app-mosdns（本体只用 feeds 的 mosdns）
 ADD_LUCKY=true         # luci-app-lucky（DDNS + socat）
@@ -312,6 +316,93 @@ if [ "$ADD_PASSWALL" = "true" ]; then
   fi
   rm -rf "$PW_TMP"
 fi
+
+# --- passwall2 ---
+# 界面：Openwrt-Passwall/openwrt-passwall2（只拷 luci-app-passwall2 子目录）
+# 内核：passwall2 依赖的包绝大多数 feeds 已有，只有 shadowsocksr-libev
+#       （提供 ssr-local / ssr-redir 等）feed 没有，从 xiaorouji 仓库补。
+# ⚠ 不能把 xiaorouji 仓库整个拷进来：chinadns-ng / tcping / geoview /
+#   shadowsocks-rust / simple-obfs / v2ray-geodata / v2ray-plugin / xray-core /
+#   sing-box / smartdns 等都与 feeds 同名，会让索引出现重复 Package。
+if [ "$ADD_PASSWALL2" = "true" ]; then
+  PW2_TMP="$(mktemp -d)/pw2"
+  if clone https://github.com/Openwrt-Passwall/openwrt-passwall2 "$PW2_TMP" main \
+     && [ -f "$PW2_TMP/luci-app-passwall2/Makefile" ]; then
+    rm -rf "$PKG_DIR/luci-app-passwall2"
+    cp -r "$PW2_TMP/luci-app-passwall2" "$PKG_DIR/"
+    echo "✅ 已拷贝: luci-app-passwall2 (版本 $(grep -m1 '^PKG_VERSION' "$PKG_DIR/luci-app-passwall2/Makefile" 2>/dev/null | sed 's/PKG_VERSION:=//'))"
+  else
+    echo "::error::luci-app-passwall2 拉取失败或结构变化"
+    exit 1
+  fi
+  rm -rf "$PW2_TMP"
+
+  # shadowsocksr-libev：feeds 没有，必须自建；目录名即 Makefile 位置，
+  # 这个 Makefile 一次生成 ssr-check/local/nat/redir/server 五个包。
+  PW2_PKGS_TMP="$(mktemp -d)/pw2-pkgs"
+  if clone https://github.com/xiaorouji/openwrt-passwall-packages "$PW2_PKGS_TMP" main \
+     && [ -f "$PW2_PKGS_TMP/shadowsocksr-libev/Makefile" ]; then
+    rm -rf "$PKG_DIR/shadowsocksr-libev"
+    cp -r "$PW2_PKGS_TMP/shadowsocksr-libev" "$PKG_DIR/"
+    echo "✅ 已拷贝: shadowsocksr-libev（feeds 无此包）"
+  else
+    echo "::error::shadowsocksr-libev 拉取失败，passwall2 的 SSR 选项会缺依赖"
+    exit 1
+  fi
+  rm -rf "$PW2_PKGS_TMP"
+fi
+
+# --- wechatpush（feeds 自带 luci-app-wechatpush，这里只打 PR#419 补丁）---
+# 上游脚本在 read_config() 里调 cron()，定时推送时 stop cron 会杀掉自己
+# 所在 cgroup 的进程，导致 cron 起不来。补丁把 cron 注册挪到 main()。
+if [ "$ADD_WECHATPUSH" = "true" ]; then
+  WP_SCRIPT=""
+  for f in feeds/*/applications/luci-app-wechatpush/root/usr/share/wechatpush/wechatpush; do
+    [ -f "$f" ] && WP_SCRIPT="$f" && break
+  done
+  WP_PATCH="$REPO_DIR/patches/wechatpush-pr419-cron-scheduled-send.patch"
+  if [ -z "$WP_SCRIPT" ]; then
+    echo "::warning::未找到 feeds 里的 luci-app-wechatpush，跳过 PR#419 补丁"
+  elif ! sed -n '/^read_config()/,/^}/p' "$WP_SCRIPT" | grep -qE '^[[:space:]]*cron[[:space:]]*$'; then
+    echo "ℹ️ wechatpush read_config() 已无裸 cron（上游已修或补丁已应用），跳过"
+  elif grep -q 'silent_run cron' "$WP_SCRIPT"; then
+    echo "ℹ️ wechatpush 已有 silent_run cron，跳过 PR#419 补丁"
+  elif [ ! -f "$WP_PATCH" ]; then
+    echo "::error::$WP_PATCH 不存在，wechatpush 定时推送会误杀 cron"
+    exit 1
+  else
+    # git apply 要以上一级目录为根：feeds/luci 是 git 仓库，
+    # 补丁路径是 root/usr/...，用 --directory 指到包目录。
+    WP_FEED="${WP_SCRIPT%%/applications/*}"
+    WP_PKG_REL="${WP_SCRIPT#${WP_FEED}/}"
+    WP_PKG_REL="${WP_PKG_REL%%/root/usr/share/wechatpush/wechatpush}"
+    WP_APPLIED=0
+    if git -C "$WP_FEED" apply --directory="$WP_PKG_REL" -p1 --check "$WP_PATCH" 2>/dev/null; then
+      if git -C "$WP_FEED" apply --directory="$WP_PKG_REL" -p1 "$WP_PATCH"; then
+        WP_APPLIED=1
+      fi
+    fi
+    if [ "$WP_APPLIED" != "1" ]; then
+      # 兜底：在包目录里临时 git init，让补丁以包目录为根解析
+      WP_PKG_DIR="$WP_FEED/$WP_PKG_REL"
+      git -C "$WP_PKG_DIR" init -q . 2>/dev/null || true
+      if git -C "$WP_PKG_DIR" apply -p1 --check "$WP_PATCH" 2>/dev/null \
+         && git -C "$WP_PKG_DIR" apply -p1 "$WP_PATCH"; then
+        WP_APPLIED=1
+      fi
+      rm -rf "$WP_PKG_DIR/.git"
+    fi
+    if [ "$WP_APPLIED" != "1" ]; then
+      echo "::error::PR#419 补丁无法应用，上游脚本结构可能已变化"
+      exit 1
+    fi
+    if sed -n '/^read_config()/,/^}/p' "$WP_SCRIPT" | grep -qE '^[[:space:]]*cron[[:space:]]*$'; then
+      echo "::error::补丁已应用但 read_config() 里仍有 cron 调用"
+      exit 1
+    fi
+    echo "✅ wechatpush PR#419 补丁已应用（cron 不再从定时推送中重启）"
+  fi
+fi
 # --- openclash ---
 if [ "$ADD_OPENCLASH" = "true" ]; then
   echo "::warning::OpenClash 会触发 Ruby/Rust 编译，耗时极长"
@@ -432,6 +523,15 @@ for p in luci-app-natmode luci-app-pon-status luci-app-igmpproxy; do
     exit 1
   fi
 done
+# passwall2 与 SSR 内核（config 里 =y）
+if [ "$ADD_PASSWALL2" = "true" ]; then
+  for p in luci-app-passwall2 shadowsocksr-libev; do
+    if [ ! -d "$PKG_DIR/$p" ]; then
+      echo "::error::$p 未拉到，config 里的 =y 会被 defconfig 剔除"
+      exit 1
+    fi
+  done
+fi
 # ---------------------------------------------------------
 # 补回 libffi —— python3 的 _ctypes 硬性需要 ffi.h
 # CPython 3.11 起删了 --with-system-ffi，_ctypes 永远 #include <ffi.h>，而
@@ -550,6 +650,10 @@ if [ -n "$(ls -A "$PKG_DIR" 2>/dev/null)" ]; then
     pn="$(pkgname_of "$n")"
     if grep -qx "Package: $pn" tmp/.packageinfo 2>/dev/null; then
       echo "  ✅ $n${pn:+$([ "$pn" != "$n" ] && echo " → $pn")}"
+    elif grep -qE "^Package: ${pn}-[A-Za-z0-9_-]+$" tmp/.packageinfo 2>/dev/null; then
+      # 多包 Makefile：目录名只是源码名，实际产出若干同前缀子包
+      # （shadowsocksr-libev → ssr-check/local/nat/redir/server）
+      echo "  ✅ $n → $(grep -oE "^Package: ${pn}-[A-Za-z0-9_-]+$" tmp/.packageinfo | sed 's/^Package: //' | tr '\n' ' ')"
     else
       echo "  ❌ $n（包名 $pn）—— tmp/.packageinfo 里查不到"
       INDEX_MISS="$INDEX_MISS $pn"
@@ -587,6 +691,12 @@ if [ -n "$(ls -A "$PKG_DIR" 2>/dev/null)" ]; then
   [ "$ADD_FLUENT"    = "true" ] && REQUIRED="$REQUIRED luci-theme-fluent"
   [ "$ADD_OPENCLASH" = "true" ] && REQUIRED="$REQUIRED luci-app-openclash"
   [ "$ADD_PASSWALL"  = "true" ] && REQUIRED="$REQUIRED luci-app-passwall"
+  if [ "$ADD_PASSWALL2" = "true" ]; then
+    REQUIRED="$REQUIRED luci-app-passwall2 shadowsocksr-libev-ssr-local shadowsocksr-libev-ssr-redir"
+  fi
+  [ "$ADD_WECHATPUSH" = "true" ] && REQUIRED="$REQUIRED luci-app-wechatpush"
+  # 以下只来自 feeds，开关不由 diy-part1 控制；加进必装清单便于缺包时早点报错
+  REQUIRED="$REQUIRED frpc luci-app-frpc luci-app-ddns ddns-scripts-dnspod ddns-scripts-dnspod-v3 ddns-scripts-dnspod-com vlmcsd luci-app-vlmcsd"
   [ "$ADD_MOSDNS"    = "true" ] && REQUIRED="$REQUIRED luci-app-mosdns"
   [ "$ADD_LUCKY"     = "true" ] && REQUIRED="$REQUIRED luci-app-lucky"
   [ "$ADD_TAILSCALE" = "true" ] && REQUIRED="$REQUIRED luci-app-tailscale"

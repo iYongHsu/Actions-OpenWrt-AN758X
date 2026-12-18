@@ -33,10 +33,12 @@ on:
         options:
           - pbs05/ponwrt
           - fork
+          - qwe-qaq/ponwrt
+          - Enceka/ponwrt
       branch:
-        description: 'ponwrt 源码分支'
+        description: 'ponwrt 源码分支（auto：fork→master，qwe-qaq→main，Enceka→wifi/offload-fixes，pbs05→master）'
         required: true
-        default: 'master'
+        default: 'auto'
       force:
         description: '忽略已有缓存，强制重编（会覆盖同一提交号那代）'
         required: false
@@ -84,8 +86,8 @@ env:
   #   prebuilt / source，中文选项在 prepare 里就映射掉了。
   RELEASE_BACKUP: ${{ github.event.inputs.release_backup == 'false' && 'false' || 'true' }}
   SOURCE: ${{ github.event.inputs.source || 'pbs05/ponwrt' }}
-  REPO_URL: ${{ github.event.inputs.source == 'fork' && 'https://github.com/qwe-qaq/ponwrt' || 'https://github.com/pbs05/ponwrt' }}
-  REPO_BRANCH: ${{ github.event.inputs.branch || 'master' }}
+  REPO_URL: ${{ (github.event.inputs.source == 'fork' || github.event.inputs.source == 'qwe-qaq/ponwrt') && 'https://github.com/qwe-qaq/ponwrt' || (github.event.inputs.source == 'Enceka/ponwrt' && 'https://github.com/Enceka/ponwrt' || 'https://github.com/pbs05/ponwrt') }}
+  REPO_BRANCH: ${{ (github.event.inputs.branch && github.event.inputs.branch != 'auto') && github.event.inputs.branch || (github.event.inputs.source == 'Enceka/ponwrt' && 'wifi/offload-fixes' || (github.event.inputs.source == 'qwe-qaq/ponwrt' && 'main' || 'master')) }}
   DIY_P1_SH: diy-part1.sh
   FORCE_REBUILD: ${{ github.event.inputs.force == 'true' && 'true' || 'false' }}
   IGNORE_CACHE: ${{ github.event.inputs.force == 'true' && 'true' || 'false' }}

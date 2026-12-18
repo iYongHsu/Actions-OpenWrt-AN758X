@@ -4,7 +4,7 @@ env:
   BUILD_ROOT: /workdir
   SOURCE: ${{ github.event.inputs.source || 'pbs05/ponwrt' }}
   FW_AUTHOR: ${{ github.event.inputs.fw_author || 'qwe' }}
-  REPO_URL: ${{ github.event.inputs.source == 'fork' && 'https://github.com/qwe-qaq/ponwrt' || 'https://github.com/pbs05/ponwrt' }}
+  REPO_URL: ${{ (github.event.inputs.source == 'fork' || github.event.inputs.source == 'qwe-qaq/ponwrt') && 'https://github.com/qwe-qaq/ponwrt' || (github.event.inputs.source == 'Enceka/ponwrt' && 'https://github.com/Enceka/ponwrt' || 'https://github.com/pbs05/ponwrt') }}
   FEEDS_CONF: ''
   DIY_P1_SH: diy-part1.sh
   DIY_P2_SH: diy-part2.sh
@@ -22,7 +22,7 @@ env:
   RELEASE_BACKUP: ${{ github.event.inputs.release_backup == 'false' && 'false' || 'true' }}
   TZ: Asia/Shanghai
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  REPO_BRANCH: ${{ github.event.inputs.branch || 'master' }}
+  REPO_BRANCH: ${{ (github.event.inputs.branch && github.event.inputs.branch != 'auto') && github.event.inputs.branch || (github.event.inputs.source == 'Enceka/ponwrt' && 'wifi/offload-fixes' || (github.event.inputs.source == 'qwe-qaq/ponwrt' && 'main' || 'master')) }}
   SOC: ${{ github.event.inputs.soc || 'an7581' }}
   PROFILE: ${{ github.event.inputs.profile || 'fiberhome_hg5585f-ct' }}
   BUILD_SCOPE: ${{ github.event.inputs.scope || 'firmware' }}
@@ -45,17 +45,19 @@ on:
   workflow_dispatch:
     inputs:
       source:
-        description: '编译源码仓库'
+        description: '编译源码仓库（fork 等同于 qwe-qaq/ponwrt）'
         required: true
         default: 'fork'
         type: choice
         options:
           - fork
+          - qwe-qaq/ponwrt
+          - Enceka/ponwrt
           - pbs05/ponwrt
       branch:
-        description: 'ponwrt 源码分支'
+        description: 'ponwrt 源码分支（auto：fork→master，qwe-qaq→main，Enceka→wifi/offload-fixes，pbs05→master）'
         required: true
-        default: 'master'
+        default: 'auto'
       soc:
         description: 'SoC 平台'
         required: true
@@ -208,9 +210,10 @@ jobs:
           # 用「年+周」做缓存版本号：用 run_id 会每轮存一份新副本，刷爆 10GB 配额
           echo "week=$(date +%Y%W)" >> "$GITHUB_OUTPUT"
 
-          # AN4475-G2 的板级支持只在 qwe-qaq/ponwrt（source=fork）
-          if [ "$PROFILE" = "fiberhome_an4475-g2" ] && [ "${SOURCE}" != "fork" ]; then
-            echo "::warning::AN4475-G2 的板级支持在 qwe-qaq/ponwrt（source=fork），当前 ${SOURCE} 尚无该 profile；请把 source 选为 fork"
+          # AN4475-G2 的板级支持在 qwe-qaq/ponwrt（fork / qwe-qaq/ponwrt）
+          # 与 Enceka/ponwrt，pbs05/ponwrt 尚无该 profile
+          if [ "$PROFILE" = "fiberhome_an4475-g2" ] && [ "${SOURCE}" = "pbs05/ponwrt" ]; then
+            echo "::warning::AN4475-G2 的板级支持在 qwe-qaq/ponwrt（source=fork 或 qwe-qaq/ponwrt）与 Enceka/ponwrt，当前 ${SOURCE} 尚无该 profile"
           fi
 
           if [ "$PROFILE" != "all" ]; then
@@ -591,11 +594,11 @@ jobs:
         with:
           path: /workdir/openwrt/dl
           # 按分支+周号复用同一条目；key 里用 SOURCE_SLUG，别用带 `/` 的 SOURCE
-          key: ponwrt-dl-${{ env.SOURCE_SLUG }}-${{ github.event.inputs.branch || 'master' }}-${{ steps.resolve.outputs.week }}
+          key: ponwrt-dl-${{ env.SOURCE_SLUG }}-${{ env.REPO_BRANCH }}-${{ steps.resolve.outputs.week }}
           # 第二条是旧格式（SOURCE 原值），只为平滑迁移，下版可删
           restore-keys: |
-            ponwrt-dl-${{ env.SOURCE_SLUG }}-${{ github.event.inputs.branch || 'master' }}-
-            ponwrt-dl-${{ env.SOURCE }}-${{ github.event.inputs.branch || 'master' }}-
+            ponwrt-dl-${{ env.SOURCE_SLUG }}-${{ env.REPO_BRANCH }}-
+            ponwrt-dl-${{ env.SOURCE }}-${{ env.REPO_BRANCH }}-
 
       - name: Update & install feeds
         run: |
@@ -862,14 +865,30 @@ jobs:
           # 代理插件校验（只警告）：kconfig 只认 CONFIG_PACKAGE_x=y，
           # 且 profile=<机型> 时 configs/<SoC>.config 完全不参与。
           PROXY_MISS=""
-          for p in luci-app-passwall xray-core sing-box; do
+          for p in luci-app-passwall2 xray-core; do
             grep -qx "CONFIG_PACKAGE_${p}=y" .config || PROXY_MISS="$PROXY_MISS $p"
           done
           if [ -n "$PROXY_MISS" ]; then
             echo "::warning::以下插件没进 .config:$PROXY_MISS（固件里不会有，源码和索引都是好的）"
             echo "        改 configs/${PROFILE}.config：写成 CONFIG_PACKAGE_<名>=y，行首不要带 #"
           else
-            echo "✅ 代理插件校验通过（passwall / xray / sing-box 均为 =y）"
+            echo "✅ 代理插件校验通过（passwall2 / xray 均为 =y）"
+          fi
+
+          # 新增预置插件校验（只警告）：feeds 缺包或 config 行被改掉时提示
+          EXTRA_MISS=""
+          for p in luci-app-frpc frpc luci-app-wechatpush luci-app-ddns \
+                   ddns-scripts ddns-scripts-services \
+                   ddns-scripts-dnspod ddns-scripts-dnspod-v3 ddns-scripts-dnspod-com \
+                   shadowsocksr-libev-ssr-local shadowsocksr-libev-ssr-redir \
+                   vlmcsd luci-app-vlmcsd; do
+            grep -qx "CONFIG_PACKAGE_${p}=y" .config || EXTRA_MISS="$EXTRA_MISS $p"
+          done
+          if [ -n "$EXTRA_MISS" ]; then
+            echo "::warning::以下预置插件没进 .config:$EXTRA_MISS（feeds 缺包或 config 行被改掉）"
+            echo "        检查 feeds/packages 与 feeds/luci 是否完整，以及 configs/${PROFILE}.config 第 19b 节"
+          else
+            echo "✅ 预置插件校验通过（frpc / wechatpush / ddns+dnspod / SSR / vlmcsd 均为 =y）"
           fi
 
           # 中文包（po 注入后才存在，缺失只警告不阻断）
@@ -1148,7 +1167,7 @@ jobs:
         uses: actions/cache/save@v5
         continue-on-error: true
         with:
-          key: ponwrt-dl-${{ env.SOURCE_SLUG }}-${{ github.event.inputs.branch || 'master' }}-${{ steps.resolve.outputs.week }}
+          key: ponwrt-dl-${{ env.SOURCE_SLUG }}-${{ env.REPO_BRANCH }}-${{ steps.resolve.outputs.week }}
           path: /workdir/openwrt/dl
 
       # 固件编译。并发按可用内存算（每个 cc1 约 1.5~2G），-j8 在 16G runner 上易 OOM
