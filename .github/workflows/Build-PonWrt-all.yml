@@ -391,6 +391,22 @@ jobs:
             sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)' || true
           fi
 
+          # RV32 裸机工具链：Enceka/ponwrt 的 exp/npu-sqm（等同 qwe-qaq main，
+          # NPU firmware PKG_RELEASE=6）在编译 airoha-en7581-mt7916-npu-firmware
+          # 时会跑 tools/tdma_retry.py，用 gcc 现场编译一段 RV32 trampoline
+          # (-march=rv32imc -mabi=ilp32 -nostdlib)，需要 gcc/nm/objcopy。
+          # 老的 master/back（PKG_RELEASE=5）只有纯 Python 字节码补丁，用不到，
+          # 但装上无害。导出 RV32_TOOLCHAIN 让脚本跳过它硬编码的
+          # /workdir/an7581-rv32-toolchain 路径，直接用 PATH 里的这套。
+          sudo -E apt-get -yqq install gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf \
+            || echo "::warning::RV32 工具链安装失败，exp/npu-sqm 分支会在 NPU 补丁处编译失败"
+          if command -v riscv64-unknown-elf-gcc >/dev/null 2>&1; then
+            echo "RV32_TOOLCHAIN=riscv64-unknown-elf-" >> "$GITHUB_ENV"
+            echo "✅ RV32 工具链就绪: $(riscv64-unknown-elf-gcc --version | head -1)"
+          else
+            echo "::warning::未找到 riscv64-unknown-elf-gcc，TDMA_RETRY_DEDUP 补丁将失败"
+          fi
+
           sudo -E apt-get -yqq autoremove --purge
           sudo -E apt-get -yqq clean
           sudo -E timedatectl set-timezone "$TZ"

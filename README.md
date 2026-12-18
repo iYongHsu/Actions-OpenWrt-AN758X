@@ -129,6 +129,8 @@
 
 预编译 host 侧由 `scripts/prepare-build-host.sh`（Go external bootstrap、host LLVM BPF、关 Python PGO）与 `scripts/prepare-rust.sh`（按 feed 推导 target triple、装 std、冒烟测试、注入 `rust-prebuilt.mk`）完成；全部软失败，不支持时 warning 后退回源码编译。
 
+两个构建 workflow 在初始化时还会安装 `gcc-riscv64-unknown-elf`（裸机 RV32 工具链）并导出 `RV32_TOOLCHAIN=riscv64-unknown-elf-`。这是 `Enceka/ponwrt@exp/npu-sqm`（等同 `qwe-qaq/ponwrt@main`，NPU firmware `PKG_RELEASE=6`）所必需的：编译 `airoha-en7581-mt7916-npu-firmware` 时，`tools/tdma_retry.py` 会现场用 `riscv64-unknown-elf-gcc -march=rv32imc -mabi=ilp32` 编一段 TDMA 去重 trampoline 并拼进固件；老分支（`master`/`back`，`PKG_RELEASE=5`）只有纯 Python 字节码补丁，用不到但装上无害。
+
 
 ## 构建缓存
 
