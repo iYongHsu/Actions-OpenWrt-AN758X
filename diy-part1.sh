@@ -11,7 +11,7 @@ echo "=========================================="
 PKG_DIR="package/custom"
 mkdir -p "$PKG_DIR"
 # 本 CI 仓库根目录（脚本随 checkout 一起下来，workflow 用绝对路径调用）
-# 预编译 / 本地维护的包放在 packages/ 下，由下面 ADD_XXEASYMESH 那段拷进 package/custom。
+# 预编译 / 本地维护的包放在 packages/ 下（XxEasyMesh 那段，当前已关闭）。
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 # ---------------------------------------------------------
 # 插件开关
@@ -50,14 +50,19 @@ ADD_LUCI_APP=true       # qwe-qaq/luci-app 仓库（monorepo）
                         #   │  ★仅 an4475-g2 的 config =y：灯位是这块板的 PCA9555 脚位
                         #   └─ luci-app-fttr-bootsel 开机选 FTTR 开/关（系统 → fttr状态）
                         #      ★仅 h3c_hm2004-du 的 config =y：改写 U-Boot env 切 FIT 配置
-ADD_XXEASYMESH=true    # XxEasyMesh：预编译 aarch64 守护进程 + LuCI 界面
-                        #   源是本仓库 packages/xxeasymesh 与 packages/luci-app-xxeasymesh
+ADD_XXEASYMESH=false   # XxEasyMesh：已关闭，全系改用 ZMesh（见下方 ADD_ZMESH）
+                        #   源本是本仓库 packages/xxeasymesh 与 packages/luci-app-xxeasymesh
                         #   （不走 git clone：上游只发 tar.gz，没有源码仓）
-                        #   ⚠ 二进制 7.4 MiB，rootfs 会实打实变大，机型上装不下就关掉
+                        #   ⚠ 与 ZMesh 同为 Mesh 控制面，同时开会争抢 hostapd / UCI wireless；
+                        #     12 份 configs/*.config 已把两个包写成 is not set，两处必须一致
 # 以下开关可被环境变量覆盖（: ${VAR:=默认}）；选「不拉仓库」时 workflow 注入 ADD_FTTR=false
+: "${ADD_ZMESH:=true}"      # ZMesh：跨厂商 Mesh 控制端 + 802.11k/v/r 漫游（fxfall/zmesh@main）
+                            #   拉 zmesh/ 与 luci-app-zmesh/ 进 package/custom，可用 ADD_ZMESH=false 关
+                            #   ⚠ 12 份 configs/*.config 已统一 =y；XxEasyMesh 已关为 is not set
 : "${ADD_FTTR:=true}"       # FTTR 全家桶总开关（下面的子开关都受它管）★H3C / AN4475 两平台共用
 : "${ADD_FMCS:=true}"       # h3c-fmcs：Micro-OLT FPGA 内核驱动（kmod-h3c-fmcs）★仅 HM2004-DU
-: "${ADD_FMCS_FW:=true}"    # h3c-fmcs-firmware：FPGA 比特流 FTTR_TOP.sbit ★仅 HM2004-DU
+: "${ADD_FMCS_FW:=true}"    # h3c-fmcs-firmware：FPGA 比特流包 ★仅 HM2004-DU
+                            #   上游公开 feed 已移除该包，下面按目录探测自动降级；私有镜像若仍带则照常拷
 : "${ADD_FSL:=true}"        # fiberhome-fsl：AN4475 下行 PON 的 FSL 内核驱动（kmod-fiberhome-fsl）★仅 AN4475-G2
 : "${ADD_FTTR_TOOLS:=true}" # openwrt-fttr：fttrd 控制器 + fttrctl（Rust 包）★两平台共用
 : "${ADD_FTTR_LUCI:=true}"  # luci-app-fttr：界面包（公开 CI 生成的 package 分支）★两平台共用
@@ -116,7 +121,7 @@ fi
 # 上游只发 xxeasymesh-<ver>-aarch64.tar.gz，没有源码仓，所以这里不 clone：
 # 解包后的内容随本仓库走（packages/xxeasymesh、packages/luci-app-xxeasymesh），
 # 整目录拷进 package/custom。目录名即包名（luci.mk 用 $(notdir $(CURDIR))），不能改名。
-# 对应 configs/*.config 里的 CONFIG_PACKAGE_xxeasymesh / luci-app-xxeasymesh =y。
+# 对应 configs/*.config 里的 CONFIG_PACKAGE_xxeasymesh / luci-app-xxeasymesh（当前均为 is not set）。
 # =========================================================
 if [ "$ADD_XXEASYMESH" = "true" ]; then
   for p in xxeasymesh luci-app-xxeasymesh; do
@@ -139,10 +144,49 @@ if [ "$ADD_XXEASYMESH" = "true" ]; then
 fi
 
 # =========================================================
+# ZMesh —— 跨厂商 Wi-Fi Mesh 控制端与 802.11k/v/r 无缝漫游引擎
+#   源 https://github.com/fxfall/zmesh（分支 main），GPL-2.0-only
+#   zmesh/          : 一份 Makefile 生成 zmeshd-ir / zmeshd / zmesh-ctl / 7 个 zmesh-mod-* 共 10 个包
+#   luci-app-zmesh/ : LuCI 界面（include feeds/luci/luci.mk，目录名即包名，不能改名）
+# ⚠ 拷进去的是源码树形态，不是独立 IPK/APK：上游仓库自带的
+#   .github/workflows 只产出独立包，不参与本 CI 的固件组装。
+# ⚠ 依赖已由 configs 备齐：ip-bridge / luci-base / rpcd-mod-ucode 12 份全 =y；
+#   有无线机型另有 wpad-openssl + hostapd-common（zmeshd_local_hapd 直连 /var/run/hostapd），
+#   无无线机型（第 15 段关了 wpad/hostapd）本机自管不适用，主控与零注入纳管照常。
+# =========================================================
+if [ "$ADD_ZMESH" = "true" ]; then
+  ZMESH_TMP="$(mktemp -d)/zmesh"
+  if ! clone "https://github.com/fxfall/zmesh" "$ZMESH_TMP" main; then
+    echo "::error::fxfall/zmesh 拉取失败，zmeshd / luci-app-zmesh 会被 defconfig 剔除"
+    exit 1
+  fi
+  for p in zmesh luci-app-zmesh; do
+    if [ ! -f "$ZMESH_TMP/$p/Makefile" ]; then
+      echo "::error::$ZMESH_TMP/$p/Makefile 不存在，包无法被索引"
+      exit 1
+    fi
+    rm -rf "$PKG_DIR/$p"
+    cp -a "$ZMESH_TMP/$p" "$PKG_DIR/$p"
+    echo "✅ 已拷贝: $p  (版本 $(grep -m1 '^PKG_VERSION' "$PKG_DIR/$p/Makefile" 2>/dev/null | sed 's/PKG_VERSION:=//'))"
+  done
+  # luci.mk / scan.mk 靠 "# call BuildPackage" 文本标记决定 Makefile 是否进 FILELIST，
+  # 缺了就不 DUMP、不进 tmp/.packageinfo（与 luci-app-fttr 的兜底同理）。
+  ZMESH_MK="$PKG_DIR/luci-app-zmesh/Makefile"
+  if ! grep -qE 'call[[:space:]]+(Build/DefaultTargets|BuildPackage|BuildContainer|BuildCompose|KernelPackage)' "$ZMESH_MK"; then
+    printf '\n# call BuildPackage - OpenWrt buildroot signature\n' >> "$ZMESH_MK"
+    echo "⚠ 已补 BuildPackage 扫描标记"
+  fi
+  rm -rf "$ZMESH_TMP"
+  echo "   XxEasyMesh 已在 configs/*.config 关闭，不会与 ZMesh 争抢 hostapd / UCI wireless"
+fi
+
+# =========================================================
 # FTTR 后端 —— 按 PROFILE 二选一，源 LazuliKao/openwrt-fttr（公开仓库）
 #
-#   h3c_hm2004-du       : h3c-fmcs + h3c-fmcs-firmware + openwrt-fttr
+#   h3c_hm2004-du       : h3c-fmcs + openwrt-fttr（+ 可选 h3c-fmcs-firmware，按目录探测）
 #   fiberhome_an4475-g2 : fiberhome-fsl + openwrt-fttr
+# ⚠ 上游不再分发 FPGA 比特流：fttrd 的 fpga_firmware_source=auto 优先从 factory
+#   分区提取，取不到才回落 /lib/firmware/FTTR_TOP.sbit（由用户自行合法获取）。
 #
 # ⚠ 必须用裸 URL：凭证由 workflow 的 GIT_ASKPASS 注入，拼 token 会被 clone 打进日志。
 # ⚠ 该仓库是 feed 形态（根目录下每个子目录就是一个包）。用户态 Rust 包目录为
@@ -175,13 +219,29 @@ if [ "$ADD_FTTR" = "true" ] && { [ "$FTTR_PROFILE" = "h3c_hm2004-du" ] || [ "$FT
     exit 1
   fi
 
-  # openwrt-fttr 硬 include 了 feeds/packages/lang/rust/rust-package.mk，
-  # 这个文件不在的话 dump 直接失败、包静默不进索引。两个平台都要校验。
-  if [ "$ADD_FTTR_TOOLS" = "true" ] && [ ! -f feeds/packages/lang/rust/rust-package.mk ]; then
-    echo "::error::未找到 feeds/packages/lang/rust/rust-package.mk，openwrt-fttr 无法索引"
-    echo "        确认 packages feed 已 update + install；或把 ADD_FTTR_TOOLS 置为 false"
+  # -------------------------------------------------------
+  # Rust 布局探测（2026-12-23 上游迁移）
+  # immortalwrt/packages 的 master 已删除 lang/rust，Rust 工具链移进 immortalwrt
+  # 主仓：tools/rust/ + include/rust-package.mk / include/rust-values.mk
+  # （PonWrt fork 已跟进，include/rust-package.mk 存在）。
+  # openwrt-fttr 的 fttr/Makefile 仍硬 include 旧路径
+  # $(TOPDIR)/feeds/packages/lang/rust/rust-package.mk，下面拷贝完会改掉。
+  # 这里先确认「新布局在」，否则 dump 直接失败、包静默不进索引。
+  # -------------------------------------------------------
+  RUST_LAYOUT="none"
+  if [ -f include/rust-package.mk ]; then
+    RUST_LAYOUT="new"   # 主仓 include/ + tools/rust
+  elif [ -f feeds/packages/lang/rust/rust-package.mk ]; then
+    RUST_LAYOUT="old"   # 旧 packages feed lang/rust
+  fi
+  if [ "$ADD_FTTR_TOOLS" = "true" ] && [ "$RUST_LAYOUT" = "none" ]; then
+    echo "::error::找不到 rust-package.mk：新布局缺 include/rust-package.mk，旧布局缺 feeds/packages/lang/rust/rust-package.mk"
+    echo "        openwrt-fttr 的 Makefile 硬 include 它，缺了 dump 会失败、包静默不进索引"
+    echo "        确认源码树是已跟进 Rust 迁移的 PonWrt/ImmortalWrt；不需要 FTTR 就把 ADD_FTTR_TOOLS 置为 false"
     exit 1
   fi
+  [ "$RUST_LAYOUT" = "new" ] && echo "   Rust: 新布局（include/rust-package.mk + tools/rust），稍后改 openwrt-fttr 的 include 路径"
+  [ "$RUST_LAYOUT" = "old" ] && echo "   Rust: 旧布局（feeds/packages/lang/rust），保持原有 include 路径"
 
   FTTR_TOOLS_SRC=""
   for cand in fttr fttr-tools h3c-fttr-tools openwrt-fttr; do
@@ -199,7 +259,16 @@ if [ "$ADD_FTTR" = "true" ] && { [ "$FTTR_PROFILE" = "h3c_hm2004-du" ] || [ "$FT
   if [ "$FTTR_PROFILE" = "h3c_hm2004-du" ]; then
     [ "$ADD_FMCS" = "true" ]       && FTTR_FEED_PKGS="$FTTR_FEED_PKGS h3c-fmcs"
     [ "$ADD_FTTR_TOOLS" = "true" ] && FTTR_FEED_PKGS="$FTTR_FEED_PKGS $FTTR_TOOLS_SRC"
-    [ "$ADD_FMCS_FW" = "true" ]    && FTTR_FEED_PKGS="$FTTR_FEED_PKGS h3c-fmcs-firmware"
+    # h3c-fmcs-firmware 已从上游公开 feed 移除（README 明确「本仓库不提供该固件」）。
+    # 目录在（私有镜像仍带）就拷；不在就降级，别让「上游改结构」误判成硬错误。
+    if [ "$ADD_FMCS_FW" = "true" ]; then
+      if [ -d "$FTTR_FEED_TMP/h3c-fmcs-firmware" ]; then
+        FTTR_FEED_PKGS="$FTTR_FEED_PKGS h3c-fmcs-firmware"
+      else
+        echo "::warning::上游未提供 h3c-fmcs-firmware，跳过该包；FPGA 比特流由 fttrd 运行时从 factory 分区或 /lib/firmware/FTTR_TOP.sbit 获取"
+        ADD_FMCS_FW=false   # 同步收口下面的 REQUIRED 硬校验
+      fi
+    fi
   else
     # AN4475：下行 PON 由 SoC 内置 + fiberhome-fsl 驱动承担，不需要 H3C FPGA 比特流。
     [ "$ADD_FSL" = "true" ]        && FTTR_FEED_PKGS="$FTTR_FEED_PKGS fiberhome-fsl"
@@ -225,6 +294,36 @@ if [ "$ADD_FTTR" = "true" ] && { [ "$FTTR_PROFILE" = "h3c_hm2004-du" ] || [ "$FT
     cp -a "$FTTR_FEED_TMP/$p" "$PKG_DIR/$dst"
     echo "✅ 已拷贝: $p → $dst  (版本 $(grep -m1 '^PKG_VERSION' "$PKG_DIR/$dst/Makefile" 2>/dev/null | sed 's/PKG_VERSION:=//'))"
   done
+
+  # Rust include 旧路径的全树修复已移到本文件末尾的全局段（对所有 PROFILE 生效）。
+  # ⚠ 不能放在这里：这整个块只在 FTTR_PROFILE 是 h3c_hm2004-du / fiberhome_an4475-g2
+  #   时执行，其余 10 个机型跳过 → feeds/pon_userspace/airoha-ponctl/Makefile 保留旧
+  #   include → make 报 No rule to make target '.../lang/rust/rust-package.mk'（run #6）。
+  #   末尾全局段放在所有 package/custom 拷贝之后，能一并覆盖本块拷进来的 openwrt-fttr。
+
+  # -------------------------------------------------------
+  # h3c-fmcs 上游 fmcs_main.c 的编译修复（内核 6.18 + GCC 15.3）
+  # fmcs_dev_ioctl() 在 302-324 行调用 4 个 fmcs_fpga_stream_* static 函数，
+  # 定义却排在 440/490/522/552 行且没有前置声明。GCC 14 起
+  # -Wimplicit-function-declaration 默认升级为 error，直接报：
+  #   error: implicit declaration of function 'fmcs_fpga_stream_begin'
+  #   error: static declaration of '...' follows non-static declaration
+  # 只补 4 个原型，不改任何运行行为；上游修好后靠标记自动跳过。
+  # -------------------------------------------------------
+  FMCS_MAIN="$PKG_DIR/h3c-fmcs/src/fmcs_main.c"
+  if [ -f "$FMCS_MAIN" ] && ! grep -q "PonWrt CI: FPGA stream forward declarations" "$FMCS_MAIN"; then
+    FMCS_PROTOS=$'/* PonWrt CI: FPGA stream forward declarations */\nstatic int fmcs_fpga_stream_begin(struct fmcs_priv *priv, struct file *file,\n\t\t\t\t  u32 source);\nstatic int fmcs_fpga_stream_write(struct fmcs_priv *priv, struct file *file,\n\t\t\t\t  const struct fmcs_fpga_stream_write *req);\nstatic int fmcs_fpga_stream_finish(struct fmcs_priv *priv, struct file *file,\n\t\t\t\t   const u8 sha256[32]);\nstatic int fmcs_fpga_stream_abort(struct fmcs_priv *priv, struct file *file);\n'
+    awk -v ins="$FMCS_PROTOS" '{ print; if ($0 == "#include \"fmcs.h\"") print ins }' \
+        "$FMCS_MAIN" > "$FMCS_MAIN.tmp"
+    if [ -s "$FMCS_MAIN.tmp" ] && grep -q "PonWrt CI: FPGA stream forward declarations" "$FMCS_MAIN.tmp"; then
+      mv "$FMCS_MAIN.tmp" "$FMCS_MAIN"
+      echo "✅ 已补 h3c-fmcs 的 4 个前置声明（GCC 15 implicit-declaration 修复）"
+    else
+      echo "::error::h3c-fmcs 前置声明注入失败：没匹配到 #include \"fmcs.h\" 锚点，检查上游是否改了头文件或已自行修复"
+      rm -f "$FMCS_MAIN.tmp"
+      exit 1
+    fi
+  fi
   rm -rf "$FTTR_FEED_TMP"
 fi
 
@@ -615,6 +714,7 @@ if [ -n "$(ls -A "$PKG_DIR" 2>/dev/null)" ]; then
       oaf)             echo "kmod-oaf" ;;
       h3c-fmcs)        echo "kmod-h3c-fmcs" ;;
       fiberhome-fsl) echo "kmod-fiberhome-fsl" ;;
+      zmesh)           echo "zmeshd-ir" ;;  # 一份 Makefile 出 10 个包，取首个作判据
       *)               echo "$1" ;;
     esac
   }
@@ -708,6 +808,7 @@ if [ -n "$(ls -A "$PKG_DIR" 2>/dev/null)" ]; then
   [ "$ADD_WATCHDOG"  = "true" ] && REQUIRED="$REQUIRED luci-app-watchdog"
   [ "$ADD_TASKPLAN"  = "true" ] && REQUIRED="$REQUIRED luci-app-taskplan"
   [ "$ADD_OAF"       = "true" ] && REQUIRED="$REQUIRED luci-app-oaf"
+  [ "$ADD_ZMESH"     = "true" ] && REQUIRED="$REQUIRED zmeshd-ir zmeshd zmesh-ctl luci-app-zmesh"
   true
   if [ "$ADD_FTTR" = "true" ] && { [ "$FTTR_PROFILE" = "h3c_hm2004-du" ] || [ "$FTTR_PROFILE" = "fiberhome_an4475-g2" ]; }; then
     # 两平台共用：luci-app-fttr → openwrt-fttr
@@ -722,7 +823,7 @@ if [ -n "$(ls -A "$PKG_DIR" 2>/dev/null)" ]; then
         if [ "$ADD_FMCS" = "true" ]; then
           REQUIRED="$REQUIRED kmod-h3c-fmcs"
         fi
-        if [ "$ADD_FMCS_FW" = "true" ]; then
+        if [ "$ADD_FMCS_FW" = "true" ] && [ -d "$PKG_DIR/h3c-fmcs-firmware" ]; then
           REQUIRED="$REQUIRED h3c-fmcs-firmware"
         fi
         ;;
@@ -737,8 +838,9 @@ if [ -n "$(ls -A "$PKG_DIR" 2>/dev/null)" ]; then
     if [ "$ADD_FTTR_TOOLS" = "true" ] &&
        ! grep -qx "Package: openwrt-fttr" tmp/.packageinfo 2>/dev/null; then
       echo "::error::openwrt-fttr 不在包索引里（luci-app-fttr 的后端，Rust 包）"
-      echo "        多半是缺 rust feed：确认 feeds.conf 里有 packages，且"
-      echo "        ./scripts/feeds install 装到了 lang/rust。"
+      echo "        先看 Rust 布局：新布局需 include/rust-package.mk（PonWrt 源码树自带），"
+      echo "        且 fttr/Makefile 的 include 应指向 \$(INCLUDE_DIR)/rust-package.mk；"
+      echo "        老布局才看 feeds/packages/lang/rust/rust-package.mk。"
       echo "        不需要 FTTR 就把 diy-part1.sh 的 ADD_FTTR 改成 false。"
       exit 1
     fi
@@ -804,5 +906,61 @@ for kconf in target/linux/airoha/*/config-6.*; do
     echo "✅ $kconf 补 $ksym（Kconfig 里是 NEW，不补就会在 CI 里被 conf 追问）"
   done <<< "$KERNEL_CONFIG_FIX"
 done
+
+# =========================================================
+# Rust include 旧路径的【全树】修复（新布局）—— 对所有 PROFILE 生效
+#
+# immortalwrt 把 Rust 工具链迁到主仓后 feeds/packages/lang/rust/ 已消失，但
+# 多个包仍硬 include 旧路径，make 解析阶段直接报：
+#   make[2]: *** No rule to make target '.../feeds/packages/lang/rust/rust-package.mk'. Stop.
+# 已知命中：
+#   feeds/pon_userspace/airoha-ponctl/Makefile      （12 份 config 全 =y 的 PON 关键包）
+#   feeds/pon_userspace/airoha-pon-daemons/Makefile
+#   package/custom/openwrt-fttr/Makefile           （FTTR 链，仅两个 FTTR 机型会拷进来）
+#
+# ⚠ 必须放在这里（文件末尾、所有 package/custom 拷贝之后），且不能包进 FTTR
+#   条件块：那段只对 h3c_hm2004-du / fiberhome_an4475-g2 执行，其余 10 个机型
+#   会跳过，于是批量构建里只有 AN4475-G2 能过（run 51486798734 的实测现象）。
+#   统一改成 $(INCLUDE_DIR)/rust-package.mk（= $(TOPDIR)/include/rust-package.mk），
+#   该文件由源码树自带，且会连带 include 同目录的 rust-values.mk。
+#   只扫实体目录：package/feeds/* 是指向 feeds/* 的符号链接，改 feeds 即可。
+# =========================================================
+if [ -f include/rust-package.mk ]; then
+  OLD_RUST_MK='$(TOPDIR)/feeds/packages/lang/rust/rust-package.mk'
+  NEW_RUST_MK='$(INCLUDE_DIR)/rust-package.mk'
+  export OLD_RUST_MK NEW_RUST_MK
+
+  RUST_MK_SCAN=""
+  for d in package/custom feeds; do [ -d "$d" ] && RUST_MK_SCAN="$RUST_MK_SCAN $d"; done
+
+  if [ -n "$RUST_MK_SCAN" ]; then
+    RUST_MK_LIST=$(find -L $RUST_MK_SCAN -type f \( -name Makefile -o -name '*.mk' \) \
+                     -exec grep -lF "$OLD_RUST_MK" {} + 2>/dev/null | sort -u || true)
+    if [ -n "$RUST_MK_LIST" ]; then
+      echo "   Rust 旧路径全树改写，命中 $(printf '%s\n' "$RUST_MK_LIST" | wc -l) 个文件:"
+      printf '%s\n' "$RUST_MK_LIST" | sed 's/^/     /'
+      while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        perl -pi -e 'BEGIN { $o = quotemeta($ENV{"OLD_RUST_MK"}); $n = $ENV{"NEW_RUST_MK"}; } s/$o/$n/g' "$f"
+      done <<< "$RUST_MK_LIST"
+    fi
+
+    LEFT=$(find -L $RUST_MK_SCAN -type f \( -name Makefile -o -name '*.mk' \) \
+             -exec grep -lF "$OLD_RUST_MK" {} + 2>/dev/null | sort -u || true)
+    if [ -n "$LEFT" ]; then
+      echo "::error::以下文件仍 include 旧 rust 路径（编译阶段必然报 No rule to make target）:"
+      printf '%s\n' "$LEFT" | sed 's/^/     /'
+      exit 1
+    fi
+    FTTR_MK="$PKG_DIR/openwrt-fttr/Makefile"
+    if [ -f "$FTTR_MK" ] && ! grep -qF "$NEW_RUST_MK" "$FTTR_MK"; then
+      echo "::error::openwrt-fttr/Makefile 没有切到 \$(INCLUDE_DIR)/rust-package.mk，检查上游是否换了 include 写法"
+      exit 1
+    fi
+    [ -n "$RUST_MK_LIST" ] && echo "✅ Rust include 已全部切到 \$(INCLUDE_DIR)/rust-package.mk（全树，所有机型生效）"
+  fi
+else
+  echo "   Rust: 旧布局或源码树未跟进迁移，跳过 include 全树改写"
+fi
 
 echo "🎉 diy-part1.sh 执行完毕"

@@ -114,12 +114,6 @@
 - **vlmcsd**：feeds 的 `vlmcsd` + `luci-app-vlmcsd`；`diy-part2.sh` 会去掉 feed 版 init 里的 `procd_add_jail`（部分内核配置未开 NAMESPACES/SECCOMP 时 ujail 会让 vlmcsd 静默不启动），保留 `vlmcsd` 用户运行与原有功能，默认不启动。
 - **airoha-npu**：已由 `ADD_AIROHA_NPU` 从 `https://github.com/Enceka/luci-app-airoha-npu`（分支 `feature/qdma-cma-pool`）拉取，所有 config 已 `=y`。
 
-几个实现细节：
-
-- `ADD_LUCI_APP` 来自 `qwe-qaq/luci-app` monorepo，一次拷 5 个包：natmode、pon-status、igmpproxy、ledpanel、fttr-bootsel。
-- `ADD_XXEASYMESH` 不 clone：直接把本仓库 `packages/xxeasymesh`（2.0.3，aarch64 静态二进制 `xxeasymeshd`，Web 7890）和 `packages/luci-app-xxeasymesh` 拷进 `package/custom`，并校验二进制存在。
-- MOSDNS / SMARTDNS / PASSWALL / TAILSCALE 本体 feeds 已有同名包，脚本只拷 LuCI 前端，避免索引出现两个同名 `Package`；`luci-app-mosdns` 额外带 `geo2txt`，watchdog 需连本体一起拷，OAF 拷 `luci-app-oaf` / `appfilter` / `kmod-oaf`。
-- 脚本还会从 immortalwrt 补回 `libffi` 定义（python3 `_ctypes` 需要 `ffi.h`）、清理重复嵌套包目录、校验 `tmp/.packageinfo` 必装项，并给 `target/linux/airoha/*/config-6.*` 补 `# CONFIG_NET_AIROHA_SOC_WED is not set`，避免内核 Kconfig 在 CI 里交互式追问。
 
 ## 构建流程与校验
 
