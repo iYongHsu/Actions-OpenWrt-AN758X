@@ -106,6 +106,70 @@ if [ -n "$INC_SCAN" ]; then
   fi
 fi
 
+# ---------------------------------------------------------------
+# 5. 目标平台 std 复核（run 51708070630 的教训）
+#    source 模式下若 prepare-rust.sh 被跳过或软失败，ensure-rust-links.sh
+#    仍会把 rustc 指向 runner rustup，而其未装 aarch64-unknown-linux-musl
+#    的 std，编到 airoha-ponctl 才报 E0463: can't find crate for `std`。
+#    用 --emit=metadata 做 2 秒冒烟，缺 std 时尝试 rustup target add 补装并告警。
+# ---------------------------------------------------------------
+RUST_TARGET=""
+if [ -f "$PWD/include/rust-values.mk" ]; then
+  RUST_TARGET=$(sed -n 's/^RUSTC_TARGET_ARCH[[:space:]]*:=//p' "$PWD/include/rust-values.mk" 2>/dev/null | head -1 | tr -d ' \r')
+fi
+if [ -z "$RUST_TARGET" ]; then
+  RUST_TARGET="aarch64-unknown-linux-musl"
+fi
+case "$RUST_TARGET" in
+  *-linux) RUST_TARGET="${RUST_TARGET}-musl" ;;
+esac
+# 只有当 $(CARGO)/$(RUSTC) 指向 runner rustup 时才校验 rustup sysroot 的 std；
+# 纯源码自举的 rustc 在 staging_dir/host 里、自带 std，路径不同。
+case "$ROOT" in
+  */.rustup/toolchains/*) ;;
+  *)
+    echo "ℹ️ 非 rustup sysroot（$ROOT），跳过 rustup std 冒烟"
+    echo "✅ Rust 入口复核通过：\$(CARGO) 两种可能路径均已覆盖，旧 include 无残留"
+    exit 0
+    ;;
+esac
+if [ -d "$ROOT/lib/rustlib/$RUST_TARGET/lib" ]; then
+  PROBE_SRC="$(mktemp /tmp/dsh-rust-probe.XXXXXX.rs)"
+  printf 'pub fn ci_probe() {}\n' > "$PROBE_SRC"
+  if "$ROOT/bin/rustc" --target "$RUST_TARGET" --crate-type lib --emit=metadata \
+       -o "${PROBE_SRC%.rs}.rmeta" "$PROBE_SRC" >/dev/null 2>&1; then
+    echo "✅ Rust 目标 std 冒烟通过: $RUST_TARGET"
+  else
+    echo "::warning::Rust 工具链 $ROOT 对 $RUST_TARGET 的 std 冒烟失败，尝试 rustup target add 补装"
+    rustup target add "$RUST_TARGET" || true
+    if "$ROOT/bin/rustc" --target "$RUST_TARGET" --crate-type lib --emit=metadata \
+         -o "${PROBE_SRC%.rs}.rmeta" "$PROBE_SRC" >/dev/null 2>&1; then
+      echo "✅ 已补装 $RUST_TARGET 的 std 并冒烟通过"
+      rm -f "$PROBE_SRC" "${PROBE_SRC%.rs}.rmeta"
+    else
+      echo "::warning::补装 $RUST_TARGET 的 std 后仍失败，请检查 prepare-rust.sh 报告"
+      rm -f "$PROBE_SRC" "${PROBE_SRC%.rs}.rmeta"
+      :
+    fi
+  fi
+  rm -f "$PROBE_SRC" "${PROBE_SRC%.rs}.rmeta"
+else
+  echo "::warning::Rust 工具链 $ROOT 缺少 $RUST_TARGET 的 std（$ROOT/lib/rustlib/$RUST_TARGET/lib 不存在），尝试 rustup target add 补装"
+  rustup target add "$RUST_TARGET" || true
+  PROBE_SRC="$(mktemp /tmp/dsh-rust-probe.XXXXXX.rs)"
+  printf 'pub fn ci_probe() {}\n' > "$PROBE_SRC"
+  if [ -d "$ROOT/lib/rustlib/$RUST_TARGET/lib" ] && \
+     "$ROOT/bin/rustc" --target "$RUST_TARGET" --crate-type lib --emit=metadata \
+       -o "${PROBE_SRC%.rs}.rmeta" "$PROBE_SRC" >/dev/null 2>&1; then
+    echo "✅ 已补装 $RUST_TARGET 的 std 并冒烟通过"
+    rm -f "$PROBE_SRC" "${PROBE_SRC%.rs}.rmeta"
+  else
+    echo "::warning::补装 $RUST_TARGET 的 std 仍失败，请检查 prepare-rust.sh 报告"
+    rm -f "$PROBE_SRC" "${PROBE_SRC%.rs}.rmeta"
+    :
+  fi
+fi
+
 echo "✅ Rust 入口复核通过：\$(CARGO) 两种可能路径均已覆盖，旧 include 无残留"
 
 # 顺带把结论写进报告，随 build-logs artifact 上传

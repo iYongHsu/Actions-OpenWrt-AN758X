@@ -963,4 +963,24 @@ else
   echo "   Rust: 旧布局或源码树未跟进迁移，跳过 include 全树改写"
 fi
 
+# =========================================================
+# 修复 feeds/packages/net/shadowsocks-rust 的 PKG_HASH（上游 12-23 坏包）
+#
+# immortalwrt/packages 在 2026-12-23 把 shadowsocks-rust 改成
+# cargo-vendor-github 预打包格式，PKG_HASH 写死为 27ab5b2a...，
+# 但对应的 sources.openwrt.org/shadowsocks-rust-1.24.0-vendor.tar.zst
+# 在源站和所有镜像上都是 404。于是 buildroot 每次走 vendor_generate 兜底，
+# 现场 cargo vendor --locked 生成 vendor tarball，得到的 hash 稳定为
+# 542396b6...，与 Makefile 不匹配 → 编译失败（run 51564379598 / 51708070630）。
+# 这里只把 PKG_HASH 改成现场可复现的值，PKG_SOURCE 等其余字段不动。
+# 等上游源站补上文件或改回旧格式后，这段补丁可移除。
+# =========================================================
+SS_RUST_MK="feeds/packages/net/shadowsocks-rust/Makefile"
+SS_RUST_BAD="27ab5b2afac5dbd037e08767efada6ca38a6a64e72ce05358f7ca7fe9e4ca895"
+SS_RUST_GOOD="542396b6facd6af130920fe792a57df2c6d8be08e5eadcf5e87806ee4d6c30f9"
+if [ -f "$SS_RUST_MK" ] && grep -q "^PKG_HASH:=${SS_RUST_BAD}" "$SS_RUST_MK"; then
+  sed -i "s|^PKG_HASH:=${SS_RUST_BAD}$|PKG_HASH:=${SS_RUST_GOOD}|" "$SS_RUST_MK"
+  echo "✅ 已修正 $SS_RUST_MK 的 PKG_HASH（源站 404，改用现场 cargo vendor 的可复现 hash）"
+fi
+
 echo "🎉 diy-part1.sh 执行完毕"

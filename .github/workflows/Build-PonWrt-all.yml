@@ -830,8 +830,12 @@ jobs:
           dos2unix "$S" 2>/dev/null || true
           bash "$S" "$BUILD_ROOT/openwrt"
 
-      - name: Prepare Rust toolchain (prebuilt)
-        if: env.PREBUILT_HOST == 'true'
+      # 两种 host 模式都要跑：prebuilt 模式用它装 runner rustup 的目标 std
+      # 并接管 $(CARGO)/$(RUSTC)；source 模式下 tools/rust 不再存在（新 Rust
+      # 布局迁到 include/rust-package.mk），若跳过这里，ensure-rust-links.sh
+      # 仍会把 rustc 指向 runner 的 rustup，而它没装 aarch64-unknown-linux-musl
+      # 的 std → airoha-ponctl 报 E0463（run 51708070630）。
+      - name: Prepare Rust toolchain
         continue-on-error: true
         run: |
           cd "$BUILD_ROOT/openwrt"
